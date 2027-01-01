@@ -451,15 +451,18 @@ class PlayerActivity :
           Log.d(TAG, "Ignoring stale FILE_LOADED restoration for generation ${preparedState.generation}")
           return
         }
-        handleFileLoaded(preparedState, wasAutoAdvancing)
-        isReady = true
-        notifySkipSilenceMediaReady()
-
         val subs = pendingWebSubtitles
         pendingWebSubtitles = null
-        if (!subs.isNullOrEmpty()) {
+        val webSubtitleLoad = if (!subs.isNullOrEmpty()) {
           loadWebSubtitlesAsync(subs)
+          webSubtitlesJob
+        } else {
+          null
         }
+
+        handleFileLoaded(preparedState, wasAutoAdvancing, webSubtitleLoad)
+        isReady = true
+        notifySkipSilenceMediaReady()
 
         // Web (yt-dlp) streams carry no embedded chapter track — YouTube chapters come from the
         // add-on's metadata (StreamExtractionResult.chapters). mpv's ytdl_hook does the same by
@@ -2365,7 +2368,11 @@ class PlayerActivity :
    * Initializes playback state, loads saved playback data, restores custom settings,
    * applies user preferences, and sets up metadata and media session.
    */
-  private fun handleFileLoaded(preparedState: PlayerPlaybackStateController.PreparedPlaybackState? = null, wasAutoAdvancing: Boolean = false) {
+  private fun handleFileLoaded(
+    preparedState: PlayerPlaybackStateController.PreparedPlaybackState? = null,
+    wasAutoAdvancing: Boolean = false,
+    webSubtitleLoad: kotlinx.coroutines.Job? = null,
+  ) {
     if (isQualitySwitching) {
       isQualitySwitching = false
       val loadedDurationSec = MPVLib.getPropertyDouble("duration") ?: 0.0
@@ -2499,6 +2506,13 @@ class PlayerActivity :
           abandonAudioFocus()
           updateMediaSessionPlaybackState(isPlaying = false)
         }
+      }
+
+      // Remote subtitles are added asynchronously after FILE_LOADED. Wait for
+      // them before applying default track selection, without delaying autoplay.
+      if (!hasState && webSubtitleLoad != null) {
+        webSubtitleLoad.join()
+        if (webSubtitleLoad.isCancelled || !isPlaybackLoadRequestCurrent(loadGeneration)) return@launch
       }
 
       // Apply track selection logic (defaults only apply when no saved state)
